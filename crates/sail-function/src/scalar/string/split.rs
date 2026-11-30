@@ -171,6 +171,9 @@ pub fn parse_regex(format: &str) -> Result<Regex> {
 }
 
 pub fn split_to_array(value: &str, format: &Regex, limit: i32) -> Result<Vec<Option<String>>> {
+    if format.as_str().is_empty() {
+        return Ok(split_into_chars(value, limit));
+    }
     let values: Vec<&str> = if limit > 0 {
         format.splitn(value, limit as usize).collect::<Vec<&str>>()
     } else {
@@ -180,6 +183,31 @@ pub fn split_to_array(value: &str, format: &Regex, limit: i32) -> Result<Vec<Opt
         .iter()
         .map(|value| Some(value.to_string()))
         .collect::<Vec<Option<String>>>())
+}
+
+/// Splits a string on the empty pattern the way Spark does.
+///
+/// The regex crate matches the empty pattern before the first character and
+/// after the last one, which adds an empty element at both ends. Spark
+/// (`UTF8String.split`) returns the characters instead. A positive `limit`
+/// below the character count keeps that many elements, with the rest of the
+/// string in the last one. Any other `limit` returns every character. An
+/// empty string gives one empty element.
+fn split_into_chars(value: &str, limit: i32) -> Vec<Option<String>> {
+    let count = value.chars().count();
+    let count = match usize::try_from(limit) {
+        Ok(limit) if limit > 0 && limit < count => limit,
+        _ => count,
+    };
+    let mut parts = Vec::with_capacity(count);
+    let mut rest = value;
+    for _ in 1..count {
+        let (head, tail) = rest.split_at(rest.chars().next().map_or(0, char::len_utf8));
+        parts.push(Some(head.to_string()));
+        rest = tail;
+    }
+    parts.push(Some(rest.to_string()));
+    parts
 }
 
 #[cfg(test)]
@@ -242,6 +270,27 @@ mod tests {
             (fourth.len(), fourth.value(0), fourth.value(1)),
             (2, "x", "y")
         );
+        Ok(())
+    }
+
+    /// The empty pattern splits into characters, with no empty element at
+    /// either end. A positive limit keeps the rest in the last element.
+    #[test]
+    fn split_on_empty_pattern() -> Result<()> {
+        let empty = parse_regex("")?;
+        let parts = |value: &str, limit: i32| -> Result<Vec<String>> {
+            Ok(split_to_array(value, &empty, limit)?
+                .into_iter()
+                .flatten()
+                .collect())
+        };
+        assert_eq!(parts("abc", -1)?, ["a", "b", "c"]);
+        assert_eq!(parts("abc", 0)?, ["a", "b", "c"]);
+        assert_eq!(parts("abc", 1)?, ["abc"]);
+        assert_eq!(parts("abc", 2)?, ["a", "bc"]);
+        assert_eq!(parts("abc", 5)?, ["a", "b", "c"]);
+        assert_eq!(parts("é日", -1)?, ["é", "日"]);
+        assert_eq!(parts("", -1)?, [""]);
         Ok(())
     }
 }

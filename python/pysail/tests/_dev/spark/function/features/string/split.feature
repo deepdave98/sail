@@ -74,6 +74,43 @@ Feature: split output schema
         | split doctest #15 (result) | 'aa2bb3cc4', NULL, -1         | NULL                |
         | split doctest #16 (result) | NULL, '[1-9]+', -1            | NULL                |
 
+    Scenario Outline: Empty pattern splits into characters: <case>
+      When query
+        """
+        SELECT split(<args>) AS result, typeof(split(<args>)) AS type
+        """
+      Then query result
+        | result   | type          |
+        | <result> | array<string> |
+
+      Examples:
+        | case                 | args             | result             |
+        | no limit             | 'abcdef', ''     | [a, b, c, d, e, f] |
+        | limit -1             | 'abcdef', '', -1 | [a, b, c, d, e, f] |
+        | limit 0              | 'abcdef', '', 0  | [a, b, c, d, e, f] |
+        | limit 1              | 'abcdef', '', 1  | [abcdef]           |
+        | limit 2              | 'abcdef', '', 2  | [a, bcdef]         |
+        | limit above length   | 'abcdef', '', 10 | [a, b, c, d, e, f] |
+        | multi-byte character | 'é日f', ''       | [é, 日, f]         |
+
+    Scenario: Empty pattern on an empty string gives one empty element
+      When query
+        """
+        SELECT size(split('', '')) AS size, element_at(split('', ''), 1) = '' AS first_is_empty
+        """
+      Then query result
+        | size | first_is_empty |
+        | 1    | true           |
+
+    Scenario: Slicing an empty-pattern split keeps Spark positions
+      When query
+        """
+        SELECT slice(split('abcdef', ''), 2, 4) AS result
+        """
+      Then query result
+        | result       |
+        | [b, c, d, e] |
+
     Scenario: split doctest #17 (result)
       When query
         """
