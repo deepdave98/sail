@@ -185,28 +185,21 @@ pub fn split_to_array(value: &str, format: &Regex, limit: i32) -> Result<Vec<Opt
         .collect::<Vec<Option<String>>>())
 }
 
-/// Splits a string on the empty pattern the way Spark does.
-///
-/// The regex crate matches the empty pattern before the first character and
-/// after the last one, which adds an empty element at both ends. Spark
-/// (`UTF8String.split`) returns the characters instead. A positive `limit`
-/// below the character count keeps that many elements, with the rest of the
-/// string in the last one. Any other `limit` returns every character. An
-/// empty string gives one empty element.
+/// Match Spark's non-legacy empty-pattern split (SPARK-49968): omit regex boundary
+/// empties and keep the remainder when limited. Empty input still yields one part.
 fn split_into_chars(value: &str, limit: i32) -> Vec<Option<String>> {
-    let count = value.chars().count();
-    let count = match usize::try_from(limit) {
-        Ok(limit) if limit > 0 && limit < count => limit,
-        _ => count,
+    let max_splits = if limit > 0 {
+        (limit - 1) as usize
+    } else {
+        usize::MAX
     };
-    let mut parts = Vec::with_capacity(count);
-    let mut rest = value;
-    for _ in 1..count {
-        let (head, tail) = rest.split_at(rest.chars().next().map_or(0, char::len_utf8));
-        parts.push(Some(head.to_string()));
-        rest = tail;
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (end, _) in value.char_indices().skip(1).take(max_splits) {
+        parts.push(Some(value[start..end].to_string()));
+        start = end;
     }
-    parts.push(Some(rest.to_string()));
+    parts.push(Some(value[start..].to_string()));
     parts
 }
 
@@ -273,24 +266,38 @@ mod tests {
         Ok(())
     }
 
-    /// The empty pattern splits into characters, with no empty element at
-    /// either end. A positive limit keeps the rest in the last element.
     #[test]
     fn split_on_empty_pattern() -> Result<()> {
         let empty = parse_regex("")?;
-        let parts = |value: &str, limit: i32| -> Result<Vec<String>> {
-            Ok(split_to_array(value, &empty, limit)?
-                .into_iter()
-                .flatten()
-                .collect())
-        };
-        assert_eq!(parts("abc", -1)?, ["a", "b", "c"]);
-        assert_eq!(parts("abc", 0)?, ["a", "b", "c"]);
-        assert_eq!(parts("abc", 1)?, ["abc"]);
-        assert_eq!(parts("abc", 2)?, ["a", "bc"]);
-        assert_eq!(parts("abc", 5)?, ["a", "b", "c"]);
-        assert_eq!(parts("é日", -1)?, ["é", "日"]);
-        assert_eq!(parts("", -1)?, [""]);
+        let cases: &[(&str, i32, &[&str])] = &[
+            ("abc", i32::MIN, &["a", "b", "c"]),
+            ("abc", -1, &["a", "b", "c"]),
+            ("abc", 0, &["a", "b", "c"]),
+            ("abc", 1, &["abc"]),
+            ("abc", 2, &["a", "bc"]),
+            ("abc", 3, &["a", "b", "c"]),
+            ("abc", 5, &["a", "b", "c"]),
+            ("abc", i32::MAX, &["a", "b", "c"]),
+            ("é日", -1, &["é", "日"]),
+            ("é日😀", 2, &["é", "日😀"]),
+            ("e\u{301}", 0, &["e", "\u{301}"]),
+            ("😀", 1, &["😀"]),
+            ("", -1, &[""]),
+            ("", 0, &[""]),
+            ("", 1, &[""]),
+            ("", 2, &[""]),
+        ];
+        for &(value, limit, expected) in cases {
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|part| Some((*part).to_string()))
+                .collect();
+            assert_eq!(
+                split_to_array(value, &empty, limit)?,
+                expected,
+                "value={value:?}, limit={limit}"
+            );
+        }
         Ok(())
     }
 }
